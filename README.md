@@ -86,6 +86,11 @@ Or with a specific version:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/opengrep/opengrep/main/install.ps1))) -Version v1.16.0
 ```
 
+By default the scripts install the latest stable release; pre-releases are
+never selected automatically, but any released version, including a
+pre-release, can be installed with `-v <tag>` (`-Version <tag>` on Windows).
+Use `-l` (`-List` on Windows) to list the most recent versions.
+
 ### Manual Install
 
 Binaries are available on the [releases page](https://github.com/opengrep/opengrep/releases).
