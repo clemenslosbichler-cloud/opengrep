@@ -39,12 +39,19 @@ check_has_curl() {
 }
 
 # Function to get available versions - already checked when running main
-get_available_versions() {
+# Lists the COUNT most recent releases, newest first, marking pre-releases.
+list_versions() {
+    local COUNT="$1"
     check_has_curl
     local VERSIONS
-    VERSIONS=$(curl -sS https://api.github.com/repos/opengrep/opengrep/releases |
-        grep '"tag_name":' |
-        sed -E 's/.*"([^"]+)".*/\1/') || true
+    VERSIONS=$(curl -sS "https://api.github.com/repos/opengrep/opengrep/releases?per_page=${COUNT}" |
+        grep -E '^ +"(tag_name|prerelease)":' |
+        sed -E 's/^ +"tag_name": *"([^"]+)".*/tag \1/; s/^ +"prerelease": *(true|false).*/pre \1/' |
+        awk '$1 == "tag" { TAG = $2 }
+             $1 == "pre" && TAG != "" {
+                 if ($2 == "true") { print TAG " (pre-release)" } else { print TAG }
+                 TAG = ""
+             }') || true
     if [ -z "$VERSIONS" ]; then
         echo "Error: Failed to fetch available versions from GitHub." 1>&2
         exit 1
@@ -52,19 +59,19 @@ get_available_versions() {
     echo "$VERSIONS"
 }
 
-# Function to validate version
-validate_version() {
-    local VERSION="$1"
-    local AVAILABLE_VERSIONS
-    AVAILABLE_VERSIONS=$(get_available_versions)
-    if echo "$AVAILABLE_VERSIONS" | grep -q "^$VERSION$"; then
-        return 0
-    else
-        echo "Error: Version $VERSION not found"
-        echo "Available versions (latest 3):"
-        echo "$AVAILABLE_VERSIONS" | head -3
+# Function to get the latest version. The /releases/latest web redirect never
+# points to a pre-release or draft, and does not use the rate-limited API.
+get_latest_version() {
+    check_has_curl
+    local FINAL_URL VERSION
+    FINAL_URL=$(curl -ILsS -o /dev/null -w '%{url_effective}' \
+        https://github.com/opengrep/opengrep/releases/latest) || true
+    VERSION="${FINAL_URL##*/releases/tag/}"
+    if [ -z "$VERSION" ] || [ "$VERSION" = "$FINAL_URL" ]; then
+        echo "Error: Failed to determine the latest version from GitHub." 1>&2
         exit 1
     fi
+    echo "$VERSION"
 }
 
 # pre: $SIG_EXISTS == "true"
@@ -168,7 +175,21 @@ main() {
             exit 1
         fi
 
-        curl --fail --show-error --location --progress-bar "${URL}" > "${INST}/opengrep"
+        # The download also validates the version, avoiding the rate-limited
+        # GitHub API: a 404 means the tag does not exist or has no asset for
+        # this platform.
+        HTTP_STATUS=$(curl --show-error --location --progress-bar \
+            --write-out '%{http_code}' --output "${INST}/opengrep" "${URL}") || HTTP_STATUS=""
+
+        if [[ "$HTTP_STATUS" == "404" ]]; then
+            echo "Error: Version ${VERSION} not found, or it has no ${DIST} asset." 1>&2
+            echo "Available versions (latest 3):" 1>&2
+            list_versions 3 1>&2
+            exit 1
+        elif [[ "$HTTP_STATUS" != 200 ]]; then
+            echo "Error: Failed to download ${URL}: HTTP status ${HTTP_STATUS}." 1>&2
+            exit 1
+        fi
 
         local SIG_EXISTS=true
 
@@ -361,18 +382,14 @@ fi
 
 if $LIST; then
     echo "Available versions (latest 3):"
-    AVAILABLE_VERSIONS=$(get_available_versions)
-    echo "$AVAILABLE_VERSIONS" | head -3
+    list_versions 3
     exit 0
 fi
 
 shift $((OPTIND - 1))
 
 if [ -z "$VERSION" ]; then
-    AVAILABLE_VERSIONS=$(get_available_versions)
-    VERSION=$(echo "$AVAILABLE_VERSIONS" | head -1)
-else
-    validate_version "$VERSION"
+    VERSION=$(get_latest_version)
 fi
 
 main "$VERSION" "$VERIFY_SIGNATURES"
