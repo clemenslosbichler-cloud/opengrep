@@ -111,19 +111,33 @@ function Test-VersionFormat {
 }
 
 # Lists the Count most recent releases, newest first, marking pre-releases.
+# Throws on failure so a caller mid-install can still clean up.
 function Get-VersionList {
     param([int]$Count)
 
     try {
         $response = Invoke-RestMethod -Uri "https://api.github.com/repos/opengrep/opengrep/releases?per_page=$Count" -UseBasicParsing
-        return $response | ForEach-Object {
-            if ($_.prerelease) { "$($_.tag_name) (pre-release)" } else { $_.tag_name }
-        }
     }
     catch {
-        Write-Error "Failed to fetch available versions: $_"
-        exit 1
+        $reason = $_.Exception.Message
+        if ($_.Exception.Response) {
+            $status = [int]$_.Exception.Response.StatusCode
+            # GitHub API error bodies explain the failure in a "message" field.
+            $body = if ($_.ErrorDetails) { $_.ErrorDetails.Message } else { $null }
+            $detail = if ($body) {
+                try { (ConvertFrom-Json $body).message } catch { $body }
+            }
+            $reason = "HTTP status $status" + $(if ($detail) { " ($detail)" } else { "" }) + "."
+        }
+        throw "Failed to fetch available versions: $reason"
     }
+    $versions = @($response | ForEach-Object {
+        if ($_.prerelease) { "$($_.tag_name) (pre-release)" } else { $_.tag_name }
+    })
+    if ($versions.Count -eq 0) {
+        throw "Failed to fetch available versions from GitHub."
+    }
+    return $versions
 }
 
 # The /releases/latest web redirect never points to a pre-release or draft,
@@ -483,7 +497,13 @@ if ($Help) {
 
 if ($List) {
     Write-Host "Available versions (latest 3):"
-    Get-VersionList -Count 3 | ForEach-Object { Write-Host "  $_" }
+    try {
+        Get-VersionList -Count 3 | ForEach-Object { Write-Host "  $_" }
+    }
+    catch {
+        Write-Host "Error: $_" -ForegroundColor Red
+        exit 1
+    }
     exit 0
 }
 
