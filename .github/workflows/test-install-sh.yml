@@ -23,6 +23,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       # Test help output
       - name: Test -h flag
@@ -95,6 +96,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       # Alpine exercises the musl detection path, which selects the
       # musllinux asset
@@ -113,6 +115,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1

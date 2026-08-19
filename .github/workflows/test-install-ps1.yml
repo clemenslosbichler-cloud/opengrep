@@ -25,6 +25,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       # Test help output
       - name: Test -Help flag
@@ -110,6 +111,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
@@ -134,6 +136,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       # Test that ARM64 gets a warning but still installs
       - name: Install on ARM64 (should warn and use x86 emulation)
