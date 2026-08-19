@@ -74,6 +74,17 @@ get_latest_version() {
     echo "$VERSION"
 }
 
+# The version is interpolated into the install path and download URL, so accept
+# only a release tag. Same semver shape as validate-inputs in rolling-release,
+# with the suffix restricted to tag characters so no path separator gets through.
+validate_version_format() {
+    local VERSION="$1"
+    if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+        echo "Error: Invalid version '${VERSION}'. Expected a release tag such as v1.27.1." 1>&2
+        exit 1
+    fi
+}
+
 # pre: $SIG_EXISTS == "true"
 validate_signature() {
     local P="$1"
@@ -337,6 +348,7 @@ while [[ $# -gt 0 ]]; do
                 echo "Error: -v requires a version argument."
                 exit 1
             else
+                validate_version_format "$2"
                 VERSION="$2"
                 shift 2
             fi

@@ -98,6 +98,18 @@ function Print-Usage {
     Write-Host "  - '-List' and '-Help' cannot be combined with other options."
 }
 
+# The version is interpolated into the install path and download URL, so accept
+# only a release tag. Same semver shape as validate-inputs in rolling-release,
+# with the suffix restricted to tag characters so no path separator gets through.
+function Test-VersionFormat {
+    param([string]$Version)
+
+    if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$') {
+        Write-Host "Error: Invalid version '$Version'. Expected a release tag such as v1.27.1." -ForegroundColor Red
+        exit 1
+    }
+}
+
 # Lists the Count most recent releases, newest first, marking pre-releases.
 function Get-VersionList {
     param([int]$Count)
@@ -482,6 +494,9 @@ if (-not $Version) {
         Write-Host "Error: Could not determine latest version." -ForegroundColor Red
         exit 1
     }
+}
+else {
+    Test-VersionFormat -Version $Version
 }
 
 Main -VersionToInstall $Version -DoVerifySignatures $VerifySignatures.IsPresent
