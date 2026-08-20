@@ -66,6 +66,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# PowerShell 5.1's SystemDefault protocol negotiation can be aborted by
+# github.com ("connection was closed unexpectedly"), which also masks HTTP
+# status codes such as 404. The same happens when TLS 1.3 is enabled, as
+# .NET Framework's TLS 1.3 support is unreliable; force TLS 1.2 only.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+
 $ScriptName = if ($MyInvocation.MyCommand.Name) { $MyInvocation.MyCommand.Name } else { "install.ps1" }
 
 function Print-Usage {
@@ -90,29 +98,66 @@ function Print-Usage {
     Write-Host "  - '-List' and '-Help' cannot be combined with other options."
 }
 
-function Get-AvailableVersions {
-    try {
-        $response = Invoke-RestMethod -Uri "https://api.github.com/repos/opengrep/opengrep/releases" -UseBasicParsing
-        return $response | ForEach-Object { $_.tag_name }
-    }
-    catch {
-        Write-Error "Failed to fetch available versions: $_"
+# The version is interpolated into the install path and download URL, so accept
+# only a release tag. Same semver shape as validate-inputs in rolling-release,
+# with the suffix restricted to tag characters so no path separator gets through.
+function Test-VersionFormat {
+    param([string]$Version)
+
+    if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$') {
+        Write-Host "Error: Invalid version '$Version'. Expected a release tag such as v1.27.1." -ForegroundColor Red
         exit 1
     }
 }
 
-function Validate-Version {
-    param([string]$VersionToValidate)
+# Lists the Count most recent releases, newest first, marking pre-releases.
+# Throws on failure so a caller mid-install can still clean up.
+function Get-VersionList {
+    param([int]$Count)
 
-    $availableVersions = Get-AvailableVersions
-    if ($availableVersions -contains $VersionToValidate) {
-        return $true
+    try {
+        $response = Invoke-RestMethod -Uri "https://api.github.com/repos/opengrep/opengrep/releases?per_page=$Count" -UseBasicParsing
     }
-    else {
-        Write-Host "Error: Version $VersionToValidate not found" -ForegroundColor Red
-        Write-Host "Available versions (latest 3):"
-        $availableVersions | Select-Object -First 3 | ForEach-Object { Write-Host "  $_" }
-        exit 1
+    catch {
+        $reason = $_.Exception.Message
+        if ($_.Exception.Response) {
+            $status = [int]$_.Exception.Response.StatusCode
+            # GitHub API error bodies explain the failure in a "message" field.
+            $detail = $null
+            try { $detail = (ConvertFrom-Json $_.ErrorDetails.Message).message } catch {}
+            $reason = if ($detail) { "HTTP status $status ($detail)." } else { "HTTP status $status." }
+        }
+        throw "Failed to fetch available versions: $reason"
+    }
+    $versions = @($response | ForEach-Object {
+        if ($_.prerelease) { "$($_.tag_name) (pre-release)" } else { $_.tag_name }
+    })
+    if ($versions.Count -eq 0) {
+        throw "Failed to fetch available versions from GitHub."
+    }
+    return $versions
+}
+
+# The /releases/latest web redirect never points to a pre-release or draft,
+# and does not use the rate-limited API.
+function Get-LatestVersion {
+    try {
+        $response = Invoke-WebRequest -Uri "https://github.com/opengrep/opengrep/releases/latest" -Method Head -UseBasicParsing
+        $finalUri = if ($response.BaseResponse.ResponseUri) {
+            # PowerShell 5.1 (HttpWebResponse)
+            $response.BaseResponse.ResponseUri.AbsoluteUri
+        }
+        else {
+            # PowerShell 7+ (HttpResponseMessage)
+            $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
+        }
+        if ($finalUri -match '/releases/tag/([^/]+)$') {
+            return $Matches[1]
+        }
+        throw "unexpected final URL $finalUri"
+    }
+    catch {
+        throw "Failed to determine the latest version: $_"
     }
 }
 
@@ -272,7 +317,21 @@ function Main {
             # Download the binary
             Write-Host "Downloading $url..."
             $progressPreference = 'SilentlyContinue'  # Speeds up Invoke-WebRequest
-            Invoke-WebRequest -Uri $url -OutFile $binaryPath -UseBasicParsing
+            # The download also validates the version, avoiding the rate-limited
+            # GitHub API: a 404 means the tag does not exist or has no asset for
+            # this platform.
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $binaryPath -UseBasicParsing
+            }
+            catch {
+                if ($_.Exception.Response.StatusCode -eq 404) {
+                    Write-Host "Error: Version $VersionToInstall not found, or it has no $dist asset." -ForegroundColor Red
+                    Write-Host "Available versions (latest 3):"
+                    Get-VersionList -Count 3 | ForEach-Object { Write-Host "  $_" }
+                    throw "Version not found"
+                }
+                throw "Failed to download $url`: $_"
+            }
 
             $sigExists = $true
 
@@ -435,20 +494,28 @@ if ($Help) {
 
 if ($List) {
     Write-Host "Available versions (latest 3):"
-    Get-AvailableVersions | Select-Object -First 3 | ForEach-Object { Write-Host "  $_" }
+    try {
+        Get-VersionList -Count 3 | ForEach-Object { Write-Host "  $_" }
+    }
+    catch {
+        Write-Host "Error: $_" -ForegroundColor Red
+        exit 1
+    }
     exit 0
 }
 
 # Determine version to install
 if (-not $Version) {
-    $Version = (Get-AvailableVersions | Select-Object -First 1)
-    if (-not $Version) {
-        Write-Host "Error: Could not determine latest version." -ForegroundColor Red
+    try {
+        $Version = Get-LatestVersion
+    }
+    catch {
+        Write-Host "Error: $_" -ForegroundColor Red
         exit 1
     }
 }
 else {
-    Validate-Version -VersionToValidate $Version
+    Test-VersionFormat -Version $Version
 }
 
 Main -VersionToInstall $Version -DoVerifySignatures $VerifySignatures.IsPresent

@@ -38,31 +38,64 @@ check_has_curl() {
     }
 }
 
+fetch_failed() {
+    echo "Error: Failed to fetch available versions from GitHub${1:+: $1}." 1>&2
+    exit 1
+}
+
 # Function to get available versions - already checked when running main
-get_available_versions() {
+# Lists the COUNT most recent releases, newest first, marking pre-releases.
+list_versions() {
+    local COUNT="$1"
     check_has_curl
-    local VERSIONS
-    VERSIONS=$(curl -sS https://api.github.com/repos/opengrep/opengrep/releases |
-        grep '"tag_name":' |
-        sed -E 's/.*"([^"]+)".*/\1/') || true
+    local RESPONSE HTTP_STATUS BODY REASON VERSIONS
+    RESPONSE=$(curl -sS -w '\n%{http_code}' \
+        "https://api.github.com/repos/opengrep/opengrep/releases?per_page=${COUNT}") || {
+        # curl -sS has already printed its error on stderr.
+        fetch_failed
+    }
+    HTTP_STATUS="${RESPONSE##*$'\n'}"
+    BODY="${RESPONSE%$'\n'*}"
+    if [ "$HTTP_STATUS" != "200" ]; then
+        # GitHub API error bodies explain the failure in a "message" field.
+        REASON=$(echo "$BODY" | awk -F'"' '$2 == "message" { print $4; exit }')
+        fetch_failed "HTTP status ${HTTP_STATUS}${REASON:+ (${REASON})}"
+    fi
+    # Split on double quotes, so $2 is the JSON key and $4 its string value.
+    VERSIONS=$(echo "$BODY" | awk -F'"' '
+        $2 == "tag_name" { TAG = $4 }
+        $2 == "prerelease" && TAG != "" {
+            if ($3 ~ /true/) { print TAG " (pre-release)" } else { print TAG }
+            TAG = ""
+        }')
     if [ -z "$VERSIONS" ]; then
-        echo "Error: Failed to fetch available versions from GitHub." 1>&2
-        exit 1
+        fetch_failed
     fi
     echo "$VERSIONS"
 }
 
-# Function to validate version
-validate_version() {
+# Function to get the latest version. The /releases/latest web redirect never
+# points to a pre-release or draft, and does not use the rate-limited API.
+get_latest_version() {
+    check_has_curl
+    local FINAL_URL VERSION
+    FINAL_URL=$(curl -ILsS -o /dev/null -w '%{url_effective}' \
+        https://github.com/opengrep/opengrep/releases/latest) || true
+    VERSION="${FINAL_URL##*/releases/tag/}"
+    if [ -z "$VERSION" ] || [ "$VERSION" = "$FINAL_URL" ]; then
+        echo "Error: Failed to determine the latest version from GitHub." 1>&2
+        exit 1
+    fi
+    echo "$VERSION"
+}
+
+# The version is interpolated into the install path and download URL, so accept
+# only a release tag. Same semver shape as validate-inputs in rolling-release,
+# with the suffix restricted to tag characters so no path separator gets through.
+validate_version_format() {
     local VERSION="$1"
-    local AVAILABLE_VERSIONS
-    AVAILABLE_VERSIONS=$(get_available_versions)
-    if echo "$AVAILABLE_VERSIONS" | grep -q "^$VERSION$"; then
-        return 0
-    else
-        echo "Error: Version $VERSION not found"
-        echo "Available versions (latest 3):"
-        echo "$AVAILABLE_VERSIONS" | head -3
+    if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+        echo "Error: Invalid version '${VERSION}'. Expected a release tag such as v1.27.1." 1>&2
         exit 1
     fi
 }
@@ -168,7 +201,21 @@ main() {
             exit 1
         fi
 
-        curl --fail --show-error --location --progress-bar "${URL}" > "${INST}/opengrep"
+        # The download also validates the version, avoiding the rate-limited
+        # GitHub API: a 404 means the tag does not exist or has no asset for
+        # this platform.
+        HTTP_STATUS=$(curl --show-error --location --progress-bar \
+            --write-out '%{http_code}' --output "${INST}/opengrep" "${URL}") || HTTP_STATUS=""
+
+        if [[ "$HTTP_STATUS" == "404" ]]; then
+            echo "Error: Version ${VERSION} not found, or it has no ${DIST} asset." 1>&2
+            echo "Available versions (latest 3):" 1>&2
+            list_versions 3 1>&2
+            exit 1
+        elif [[ "$HTTP_STATUS" != 200 ]]; then
+            echo "Error: Failed to download ${URL}: HTTP status ${HTTP_STATUS}." 1>&2
+            exit 1
+        fi
 
         local SIG_EXISTS=true
 
@@ -316,6 +363,7 @@ while [[ $# -gt 0 ]]; do
                 echo "Error: -v requires a version argument."
                 exit 1
             else
+                validate_version_format "$2"
                 VERSION="$2"
                 shift 2
             fi
@@ -361,18 +409,14 @@ fi
 
 if $LIST; then
     echo "Available versions (latest 3):"
-    AVAILABLE_VERSIONS=$(get_available_versions)
-    echo "$AVAILABLE_VERSIONS" | head -3
+    list_versions 3
     exit 0
 fi
 
 shift $((OPTIND - 1))
 
 if [ -z "$VERSION" ]; then
-    AVAILABLE_VERSIONS=$(get_available_versions)
-    VERSION=$(echo "$AVAILABLE_VERSIONS" | head -1)
-else
-    validate_version "$VERSION"
+    VERSION=$(get_latest_version)
 fi
 
 main "$VERSION" "$VERIFY_SIGNATURES"
