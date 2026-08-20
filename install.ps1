@@ -123,11 +123,9 @@ function Get-VersionList {
         if ($_.Exception.Response) {
             $status = [int]$_.Exception.Response.StatusCode
             # GitHub API error bodies explain the failure in a "message" field.
-            $body = if ($_.ErrorDetails) { $_.ErrorDetails.Message } else { $null }
-            $detail = if ($body) {
-                try { (ConvertFrom-Json $body).message } catch { $body }
-            }
-            $reason = "HTTP status $status" + $(if ($detail) { " ($detail)" } else { "" }) + "."
+            $detail = $null
+            try { $detail = (ConvertFrom-Json $_.ErrorDetails.Message).message } catch {}
+            $reason = if ($detail) { "HTTP status $status ($detail)." } else { "HTTP status $status." }
         }
         throw "Failed to fetch available versions: $reason"
     }
@@ -159,8 +157,7 @@ function Get-LatestVersion {
         throw "unexpected final URL $finalUri"
     }
     catch {
-        Write-Error "Failed to determine the latest version: $_"
-        exit 1
+        throw "Failed to determine the latest version: $_"
     }
 }
 
@@ -509,9 +506,11 @@ if ($List) {
 
 # Determine version to install
 if (-not $Version) {
-    $Version = Get-LatestVersion
-    if (-not $Version) {
-        Write-Host "Error: Could not determine latest version." -ForegroundColor Red
+    try {
+        $Version = Get-LatestVersion
+    }
+    catch {
+        Write-Host "Error: $_" -ForegroundColor Red
         exit 1
     }
 }

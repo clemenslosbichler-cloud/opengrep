@@ -38,6 +38,11 @@ check_has_curl() {
     }
 }
 
+fetch_failed() {
+    echo "Error: Failed to fetch available versions from GitHub${1:+: $1}." 1>&2
+    exit 1
+}
+
 # Function to get available versions - already checked when running main
 # Lists the COUNT most recent releases, newest first, marking pre-releases.
 list_versions() {
@@ -47,30 +52,24 @@ list_versions() {
     RESPONSE=$(curl -sS -w '\n%{http_code}' \
         "https://api.github.com/repos/opengrep/opengrep/releases?per_page=${COUNT}") || {
         # curl -sS has already printed its error on stderr.
-        echo "Error: Failed to fetch available versions from GitHub." 1>&2
-        exit 1
+        fetch_failed
     }
     HTTP_STATUS="${RESPONSE##*$'\n'}"
     BODY="${RESPONSE%$'\n'*}"
     if [ "$HTTP_STATUS" != "200" ]; then
         # GitHub API error bodies explain the failure in a "message" field.
-        REASON=$(echo "$BODY" |
-            grep -oE '"message" *: *"[^"]*"' | head -n 1 |
-            sed -E 's/.*: *"([^"]*)"/\1/' || true)
-        echo "Error: Failed to fetch available versions: HTTP status ${HTTP_STATUS}${REASON:+ (${REASON})}." 1>&2
-        exit 1
+        REASON=$(echo "$BODY" | awk -F'"' '$2 == "message" { print $4; exit }')
+        fetch_failed "HTTP status ${HTTP_STATUS}${REASON:+ (${REASON})}"
     fi
-    VERSIONS=$(echo "$BODY" |
-        grep -E '^ +"(tag_name|prerelease)":' |
-        sed -E 's/^ +"tag_name": *"([^"]+)".*/tag \1/; s/^ +"prerelease": *(true|false).*/pre \1/' |
-        awk '$1 == "tag" { TAG = $2 }
-             $1 == "pre" && TAG != "" {
-                 if ($2 == "true") { print TAG " (pre-release)" } else { print TAG }
-                 TAG = ""
-             }') || true
+    # Split on double quotes, so $2 is the JSON key and $4 its string value.
+    VERSIONS=$(echo "$BODY" | awk -F'"' '
+        $2 == "tag_name" { TAG = $4 }
+        $2 == "prerelease" && TAG != "" {
+            if ($3 ~ /true/) { print TAG " (pre-release)" } else { print TAG }
+            TAG = ""
+        }')
     if [ -z "$VERSIONS" ]; then
-        echo "Error: Failed to fetch available versions from GitHub." 1>&2
-        exit 1
+        fetch_failed
     fi
     echo "$VERSIONS"
 }
