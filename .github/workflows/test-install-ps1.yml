@@ -68,6 +68,10 @@ jobs:
             exit 1
           }
           $latestTag = gh api repos/opengrep/opengrep/releases/latest --jq .tag_name
+          if (-not $latestTag) {
+            Write-Error "Failed to resolve the expected latest tag via gh"
+            exit 1
+          }
           if ($output -notmatch [regex]::Escape("Installing Opengrep $latestTag")) {
             Write-Error "Default install did not resolve the latest stable version ($latestTag)"
             exit 1
